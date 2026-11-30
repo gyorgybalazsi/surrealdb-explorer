@@ -62,7 +62,8 @@ Canton ledger ──▶ syncer ──▶ SurrealDB server ──▶ explorer (gr
 - **Analytics dashboard** (optional, see [Dashboard](#dashboard)). Charts
   and tables over the Delta Lake tables that the syncer repository's
   canton-analytics daemon writes, queried with DataFusion, one dashboard per
-  plugin.
+  plugin. Hover a column for its value, pick a range, and click a column to
+  see its transactions in the Canton view.
 - **Memory watch.** The app warns when its memory grows fast or gets large,
   and stops before the computer runs out (see `[memory]` below).
 - **Sample data.** Settings → Data → *Load sample data* or *Load Canton sample*.
@@ -117,6 +118,9 @@ is the program that makes and keeps that copy. Run the two side by side:
    is the only program that should write.
 4. Leave auto refresh on: new transactions appear as the syncer writes them,
    and the view can follow the newest ones.
+
+Use matching releases: explorer 0.2.0 goes with syncer 0.2.0, whose
+`canton-analytics-reader` the Dashboard is built against.
 
 The syncer repository also has the canton-analytics daemon, which turns the
 same SurrealDB data into Delta Lake tables for the [Dashboard](#dashboard).
@@ -198,8 +202,8 @@ storage_options = ["aws_endpoint=http://localhost:9000", "aws_allow_http=true"]
 **Run** (⌘↩). The result shows under the query: rows of fields as a table (long
 Canton party ids shortened; hover a value to see it whole), paths as paths, and
 anything else as JSON. Records in the result are also drawn in the graph above.
-**Copy JSON** copies the whole result, and **Copy table** copies a table result
-as tab-separated text that pastes into a spreadsheet.
+**Copy JSON** copies the last result as JSON, and **Copy table** copies its
+table results as tab-separated text that pastes into a spreadsheet.
 The editor grows to fit the query, and dragging the line between the graph and
 the panel resizes the panel.
 
