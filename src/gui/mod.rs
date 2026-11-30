@@ -6,6 +6,7 @@
 mod app;
 mod canton_draw;
 mod canvas;
+mod chat;
 #[cfg(feature = "dashboard")]
 mod dashboard;
 mod export;

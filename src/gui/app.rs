@@ -2,7 +2,7 @@
 //! `settings.rs` and `query_panel.rs`.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use iced::widget::{button, canvas, column, container, pin, row, rule, scrollable, stack, text, text_editor};
 use iced::{Color, Element, Fill, Font, Point, Subscription, Task, Theme, Vector, window};
@@ -13,7 +13,8 @@ use crate::graph::{self, GraphData, ResultGraph};
 use crate::config::DatabaseConfig;
 use crate::data;
 use crate::logging::LogControl;
-use crate::mcp::{self, WindowCommand};
+use crate::mcp;
+use crate::tools::{self, Caller, WindowCommand};
 use tokio::sync::{mpsc, oneshot};
 use crate::query::{self, QueryOutcome};
 use crate::saved_queries::SavedQueries;
@@ -277,12 +278,14 @@ pub enum Message {
     /// Deletes it (true) or keeps it (false).
     ConfirmDeleteSavedQuery(bool),
 
-    // Claude Code, through the MCP server
-    /// A command from the MCP server (taken out of the cell once handled).
-    FromMcp(Arc<Mutex<Option<WindowCommand>>>),
-    /// The user's answer to a write Claude Code asked for.
+    // Claude, in the chat or in Claude Code through the MCP server
+    /// A command from a tool (taken out of the cell once handled).
+    FromTools(Arc<Mutex<Option<WindowCommand>>>),
+    /// The user's answer to a write Claude asked for.
     AnswerWrite(bool),
     ShowQueryInGraph,
+    /// The chat in the query panel.
+    Chat(crate::gui::chat::ChatMsg),
 
     // Data actions
     /// Shows the confirmation for an action.
@@ -369,12 +372,17 @@ pub struct App {
 
     /// Where the settings and the saved queries are kept.
     pub(super) files: Files,
-    /// Shared with the MCP server; `None` if it's turned off.
-    pub(super) mcp: Option<mcp::Shared>,
-    /// A query Claude Code wants to run that changes data, waiting for the
+    /// What the tools (the chat's, and the MCP server's if it's on) share
+    /// with the window.
+    pub(super) tools: tools::Shared,
+    /// Where the tools' commands arrive for the window's subscription.
+    tool_inbox: ToolInbox,
+    /// The chat in the query panel.
+    pub(super) chat: crate::gui::chat::Chat,
+    /// A query Claude wants to run that changes data, waiting for the
     /// user, and where to send the answer.
-    pub(super) pending_write: Option<(String, Arc<Mutex<Option<oneshot::Sender<bool>>>>)>,
-    /// The selection last reported to the MCP server.
+    pub(super) pending_write: Option<(String, Caller, Arc<Mutex<Option<oneshot::Sender<bool>>>>)>,
+    /// The selection last reported to the tools.
     synced_selection: Option<String>,
 
     /// A data action waiting for confirmation.
@@ -456,11 +464,13 @@ impl App {
             error!(error = %e, "could not connect the viewer user");
         }
 
-        let mcp = config.mcp.enabled.then(|| start_mcp(&runtime, config.mcp.port));
-        if let Some(shared) = &mcp {
-            *shared.db.lock().unwrap() = db.clone();
-            *shared.queries.lock().unwrap() = queries.clone();
-            *shared.limits.lock().unwrap() = (config.graph.max_result_records, config.graph.connect_results);
+        let (to_window, commands) = mpsc::unbounded_channel();
+        let shared = tools::Shared::new(to_window);
+        *shared.db.lock().unwrap() = db.clone();
+        *shared.queries.lock().unwrap() = queries.clone();
+        *shared.limits.lock().unwrap() = (config.graph.max_result_records, config.graph.connect_results);
+        if config.mcp.enabled {
+            start_mcp(&runtime, shared.clone(), config.mcp.port);
         }
 
         let (saved_queries, queries_error) = match SavedQueries::load_or_create_at(&files.queries) {
@@ -473,7 +483,9 @@ impl App {
 
         let mut app = App {
             files,
-            mcp,
+            tools: shared,
+            tool_inbox: ToolInbox::new(commands),
+            chat: Default::default(),
             pending_write: None,
             synced_selection: None,
             runtime,
@@ -618,13 +630,13 @@ impl App {
             dashboard,
             memory,
             copy_image,
-            Subscription::run(mcp_commands),
+            Subscription::run_with(self.tool_inbox.clone(), tool_commands),
         ])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
-        self.sync_mcp();
+        self.sync_tools();
         task
     }
 
@@ -1177,11 +1189,12 @@ impl App {
                 error!(error = %e, "could not draw the query result");
                 self.error = Some(format!("Could not draw the result: {e}"));
             }
-            Message::FromMcp(cell) => {
+            Message::Chat(msg) => return self.chat_update(msg),
+            Message::FromTools(cell) => {
                 let Some(command) = cell.lock().ok().and_then(|mut c| c.take()) else { return Task::none() };
                 match command {
-                    WindowCommand::Show { query, outcome, graph } => {
-                        info!("showing a result from Claude Code");
+                    WindowCommand::Show { query, outcome, graph, from } => {
+                        info!(from = from.name(), "showing a result from a tool");
                         self.query_open = true;
                         self.query_text = text_editor::Content::with_text(&query);
                         self.query_ran = query.clone();
@@ -1189,16 +1202,16 @@ impl App {
                         self.query_drawable = !query::record_ids(&outcome).is_empty();
                         self.query_copied = None;
                         self.query_outcome = Some(outcome);
-                        self.apply_result(graph);
+                        self.apply_result(*graph);
                     }
                     WindowCommand::Overview => {
                         return self.reload(LoadPurpose::Reload { notice: None, fit: false });
                     }
-                    WindowCommand::DataChanged => {
+                    WindowCommand::DataChanged { from } => {
                         if self.result_view.is_none() {
                             return self.reload(RELOADED);
                         } else {
-                            self.notice = Some("Claude Code changed data. Show the whole graph to see it.".into());
+                            self.notice = Some(format!("{} changed data. Show the whole graph to see it.", from.name()));
                         }
                     }
                     WindowCommand::Select { id, reply } if id.is_empty() => {
@@ -1210,7 +1223,7 @@ impl App {
                             let _ = reply.send(Err(format!("no record {id} is drawn in the window")));
                             return Task::none();
                         };
-                        info!(record = %id, "selecting a record for Claude Code");
+                        info!(record = %id, "selecting a record for a tool");
                         self.selection = Some(Selection::Node(i));
                         self.menu = None;
                         self.bring_into_view(i);
@@ -1237,10 +1250,10 @@ impl App {
                         };
                         let _ = reply.send(answer);
                     }
-                    WindowCommand::ApproveWrite { query, reply } => {
+                    WindowCommand::ApproveWrite { query, from, reply } => {
                         // A newer request replaces an unanswered one, which counts as declined.
                         self.answer_write(false);
-                        self.pending_write = Some((query, Arc::new(Mutex::new(Some(reply)))));
+                        self.pending_write = Some((query, from, Arc::new(Mutex::new(Some(reply)))));
                     }
                 }
             }
@@ -1905,7 +1918,7 @@ impl App {
                 self.runtime.spawn(old.close());
                 self.config.database = config;
                 // The query results and pending actions belong to the previous database.
-                // A write Claude Code asked for was meant for the previous database.
+                // A write Claude asked for was meant for the previous database.
                 self.answer_write(false);
                 self.query_copied = None;
                 self.query_outcome = None;
@@ -2134,20 +2147,20 @@ impl App {
     }
 
     fn answer_write(&mut self, allow: bool) {
-        if let Some((query, reply)) = self.pending_write.take() {
-            info!(allow, %query, "answered a write from Claude Code");
+        if let Some((query, from, reply)) = self.pending_write.take() {
+            info!(allow, %query, from = from.name(), "answered a write from a tool");
             let Some(reply) = reply.lock().ok().and_then(|mut r| r.take()) else { return };
-            // Claude Code stops waiting after a while; then the query didn't run.
+            // Claude stops waiting after a while; then the query didn't run.
             if reply.send(allow).is_err() && allow {
-                self.notice = Some("Claude Code had stopped waiting, so the query didn't run. Ask it again.".into());
+                self.notice = Some(format!("{} had stopped waiting, so the query didn't run. Ask again.", from.name()));
             }
         }
     }
 
-    /// Keeps the MCP server's view of the app current: the open database,
-    /// the result limits and the selection.
-    fn sync_mcp(&mut self) {
-        let Some(shared) = &self.mcp else { return };
+    /// Keeps the tools' view of the app current: the open database, the
+    /// result limits and the selection.
+    fn sync_tools(&mut self) {
+        let shared = &self.tools;
         if let Ok(mut db) = shared.db.lock() {
             // A cheap handle copy; keeps up with database switches in Settings.
             *db = self.db.clone();
@@ -2324,8 +2337,8 @@ impl App {
             let y = at.y.min(self.canvas_size.height - 100.0).max(0.0);
             layers = layers.push(pin(self.canvas_menu()).x(x).y(y));
         }
-        if let Some((query, _)) = &self.pending_write {
-            layers = layers.push(write_banner(query));
+        if let Some((query, from, _)) = &self.pending_write {
+            layers = layers.push(write_banner(query, *from));
         }
 
         let settings = self.settings.as_ref().map(|form| {
@@ -2347,8 +2360,8 @@ impl App {
             .align_y(iced::Alignment::Center);
             let mut main = column![bar, rule::horizontal(1)];
             // A pending write must be answered whichever view is open.
-            if let Some((query, _)) = &self.pending_write {
-                main = main.push(write_banner(query));
+            if let Some((query, from, _)) = &self.pending_write {
+                main = main.push(write_banner(query, *from));
             }
             if let Some(alarm) = &self.memory_alarm {
                 main = main.push(container(text(alarm).size(12).color(crate::gui::sidebar::ERROR)).padding([4, 10]));
@@ -2543,53 +2556,72 @@ pub(super) fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-/// Where the MCP server's commands wait for the window's subscription.
-static MCP_COMMANDS: OnceLock<Mutex<Option<mpsc::UnboundedReceiver<WindowCommand>>>> = OnceLock::new();
-
-/// Starts the MCP server on our runtime and returns what it shares with the window.
-fn start_mcp(runtime: &tokio::runtime::Runtime, port: u16) -> mcp::Shared {
-    let (to_window, commands) = mpsc::unbounded_channel();
-    let _ = MCP_COMMANDS.set(Mutex::new(Some(commands)));
-    let shared = mcp::Shared::new(to_window);
-    let server = shared.clone();
+/// Starts the MCP server on our runtime, offering the tools to Claude Code.
+fn start_mcp(runtime: &tokio::runtime::Runtime, shared: tools::Shared, port: u16) {
     runtime.spawn(async move {
-        if let Err(e) = mcp::serve(server.clone(), port).await {
+        if let Err(e) = mcp::serve(shared.clone(), port).await {
             error!(error = %e, "the MCP server stopped");
             let hint = if e.to_string().contains("in use") {
                 " Is another copy of SurrealDB Explorer open? Close it and restart this one."
             } else {
                 ""
             };
-            if let Ok(mut window) = server.window.lock() {
+            if let Ok(mut window) = shared.window.lock() {
                 window.server_error = Some(format!("Claude Code's tools aren't available: {e}.{hint}"));
             }
         }
     });
-    shared
 }
 
-/// The MCP server's commands, as messages for the window.
+/// Where the tools' commands wait for the window's subscription. Each app
+/// has its own (tests boot several in one process); the subscription takes
+/// the receiver once.
+#[derive(Clone)]
+struct ToolInbox {
+    id: u64,
+    commands: Arc<Mutex<Option<mpsc::UnboundedReceiver<WindowCommand>>>>,
+}
+
+impl ToolInbox {
+    fn new(commands: mpsc::UnboundedReceiver<WindowCommand>) -> ToolInbox {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        ToolInbox {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            commands: Arc::new(Mutex::new(Some(commands))),
+        }
+    }
+}
+
+impl std::hash::Hash for ToolInbox {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
 fn memory_alarms() -> impl iced::futures::Stream<Item = Message> {
     use iced::futures::StreamExt;
     crate::memory::alarms().map(Message::MemoryAlarm)
 }
 
-fn mcp_commands() -> impl iced::futures::Stream<Item = Message> {
-    let commands = MCP_COMMANDS.get().and_then(|cell| cell.lock().ok()?.take());
+/// The tools' commands, as messages for the window.
+fn tool_commands(inbox: &ToolInbox) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let commands = inbox.commands.lock().ok().and_then(|mut c| c.take());
     iced::futures::stream::unfold(commands, |commands| async move {
         let mut commands = commands?;
         let command = commands.recv().await?;
-        Some((Message::FromMcp(Arc::new(Mutex::new(Some(command)))), Some(commands)))
+        Some((Message::FromTools(Arc::new(Mutex::new(Some(command)))), Some(commands)))
     })
 }
 
-/// Asks the user to allow a query from Claude Code that changes data. The
+/// An offset box's value: empty clears it, digits set it, and anything else
+/// keeps what was there, so a stray key does not drop the filter.
+/// Asks the user to allow a query from Claude that changes data. The
 /// whole query is shown (scrolling when long): the user allows only what
 /// they can read.
-fn write_banner(query: &str) -> Element<'_, Message> {
+fn write_banner(query: &str, from: Caller) -> Element<'_, Message> {
     container(
         column![
-            text("Claude Code wants to run a query that changes data:").size(14).font(Font {
+            text(format!("{} wants to run a query that changes data:", from.name())).size(14).font(Font {
                 weight: iced::font::Weight::Bold,
                 ..Font::default()
             }),
@@ -2613,8 +2645,6 @@ fn write_banner(query: &str) -> Element<'_, Message> {
     .into()
 }
 
-/// An offset box's value: empty clears it, digits set it, and anything else
-/// keeps what was there, so a stray key does not drop the filter.
 fn parse_offset(text: &str, old: Option<i64>) -> Option<i64> {
     let text = text.trim();
     if text.is_empty() {

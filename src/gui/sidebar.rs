@@ -67,7 +67,7 @@ impl App {
         if let Some(alarm) = &self.memory_alarm {
             col = col.push(text(alarm).size(12).color(ERROR));
         }
-        let mcp_error = self.mcp.as_ref().and_then(|m| m.window.lock().ok()?.server_error.clone());
+        let mcp_error = self.tools.window.lock().ok().and_then(|w| w.server_error.clone());
         if let Some(error) = mcp_error {
             col = col.push(text(error).size(12).color(ERROR));
         }

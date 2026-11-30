@@ -2,7 +2,7 @@
 name = "surrealdb-explorer"
 version = "0.2.0"
 edition = "2024"
-description = "Desktop graph explorer for SurrealDB, with a Canton event graph view and an MCP server for Claude Code"
+description = "Desktop graph explorer for SurrealDB, with a Canton event graph view, a Claude chat and an MCP server for Claude Code"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/gyorgybalazsi/surrealdb-explorer"
 
@@ -27,6 +27,8 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 rmcp = { version = "3.9", features = ["server", "macros", "transport-streamable-http-server"] }
 axum = "0.8.9"
+# The chat in the query panel calls the Claude Messages API.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 png = "0.18"
 # The memory watch reads the app's own resident size.
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
@@ -67,7 +69,6 @@ icon = [
 ]
 
 [dev-dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 tempfile = "3"
 # Drives the window in tests (tests/integration/ui.rs). Keep in step with iced.
 iced_test = "0.14"

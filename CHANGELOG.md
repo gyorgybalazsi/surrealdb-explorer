@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Ask Claude: a chat beside the query editor. Claude answers through the
+  Claude API with the same tools the MCP server offers (schema, queries,
+  drawing in the graph, the selection), so its answer appears in the graph
+  and its query in the editor. Writes still need Allow in the window.
+  Configured with `[chat]` in `config.toml` (model, effort, and an API key
+  or a 1Password reference to one).
+
+### Changed
+- The tools are defined once, in `src/tools.rs`, for both the chat and the
+  MCP server, which is now a thin adapter over them.
+
 ## [0.2.0] - 2026-11-27
 
 This release adds the Dashboard tab, which charts the analytics tables that
