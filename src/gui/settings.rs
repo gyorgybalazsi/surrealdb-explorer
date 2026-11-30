@@ -4,7 +4,7 @@ use iced::widget::{Column, button, column, pick_list, row, scrollable, text, tex
 use iced::{Element, Fill};
 use crate::config::{
     AnalyticsConfig, CONFIG_FILE, Config, DatabaseConfig, GraphConfig, UserLevel,
-    LOG_LEVELS, LoggingConfig, McpConfig, MemoryConfig, Visualization,
+    ChatConfig, LOG_LEVELS, LoggingConfig, McpConfig, MemoryConfig, Visualization,
 };
 
 use crate::gui::app::{DataAction, Message};
@@ -50,6 +50,8 @@ pub struct SettingsForm {
     pub log_directory: String,
     /// Not edited in the form; kept so saving doesn't reset it.
     pub mcp: McpConfig,
+    /// Not edited in the form; kept so saving doesn't reset it.
+    pub chat: ChatConfig,
     /// Not edited in the form (the Dashboard has the folder box).
     pub analytics: AnalyticsConfig,
     /// Not edited in the form; kept so saving doesn't reset it.
@@ -83,6 +85,7 @@ impl SettingsForm {
             log_level: c.logging.level.clone(),
             log_directory: c.logging.directory.clone(),
             mcp: c.mcp.clone(),
+            chat: c.chat.clone(),
             analytics: c.analytics.clone(),
             memory: c.memory.clone(),
             visualization: c.graph.visualization,
@@ -158,6 +161,7 @@ impl SettingsForm {
                 directory: self.log_directory.trim().into(),
             },
             mcp: self.mcp.clone(),
+            chat: self.chat.clone(),
             analytics: self.analytics.clone(),
             memory: self.memory.clone(),
         };
@@ -332,6 +336,23 @@ impl SettingsForm {
         } else {
             column![text("Turned off ([mcp] enabled = false in config.toml).").size(12).color(MUTED)]
         });
+
+        col = col.push(heading("Chat"));
+        let key = match self.chat.api_key.trim() {
+            "" => "API key from ANTHROPIC_API_KEY".to_string(),
+            k if crate::secret::is_1password_reference(k) => format!("API key from 1Password: {k}"),
+            _ => "API key set in config.toml".to_string(),
+        };
+        col = col.push(
+            column![
+                text(format!("Ask Claude in the query panel: {}, {} effort", self.chat.model, self.chat.effort)).size(12),
+                text(key).size(11).color(MUTED),
+                text("Change them with [chat] in config.toml: model, effort, and api_key (an op:// reference is best); they apply at the next start.")
+                    .size(11)
+                    .color(MUTED),
+            ]
+            .spacing(3),
+        );
 
         col = col.push(heading("Data"));
         col = col.push(data_section(pending, busy, connected));

@@ -23,6 +23,7 @@ pub struct Config {
     pub graph: GraphConfig,
     pub logging: LoggingConfig,
     pub mcp: McpConfig,
+    pub chat: ChatConfig,
     pub analytics: AnalyticsConfig,
     pub memory: MemoryConfig,
 }
@@ -35,6 +36,33 @@ pub struct McpConfig {
     pub enabled: bool,
     /// Served at `http://127.0.0.1:<port>/mcp`. Changes apply at the next start.
     pub port: u16,
+}
+
+/// The chat in the query panel, which asks Claude through the Claude API.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatConfig {
+    /// The Claude model that answers.
+    pub model: String,
+    /// How hard it thinks: low, medium, high, xhigh or max.
+    pub effort: String,
+    /// A 1Password reference to the Claude API key (`op://…`), or the key
+    /// itself. Empty: the `ANTHROPIC_API_KEY` environment variable.
+    pub api_key: String,
+}
+
+impl Default for ChatConfig {
+    fn default() -> Self {
+        ChatConfig { model: "claude-opus-5-5".into(), effort: "medium".into(), api_key: String::new() }
+    }
+}
+
+/// Hides the key, which may be the key itself rather than a reference.
+impl std::fmt::Debug for ChatConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = if secret::is_1password_reference(&self.api_key) { self.api_key.as_str() } else { "<hidden>" };
+        f.debug_struct("ChatConfig").field("model", &self.model).field("effort", &self.effort).field("api_key", &key).finish()
+    }
 }
 
 /// The watch on the app's own memory use (see `memory.rs`). Sizes are
@@ -270,6 +298,7 @@ impl Default for Config {
             graph: GraphConfig::default(),
             logging: LoggingConfig::default(),
             mcp: McpConfig::default(),
+            chat: ChatConfig::default(),
             analytics: AnalyticsConfig::default(),
             memory: MemoryConfig::default(),
         }

@@ -7,13 +7,14 @@ use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::{Binding, KeyPress};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-    Column, Row, button, checkbox, column, container, pick_list, row, scrollable, space, text, text_editor, text_input,
+    Column, Row, button, checkbox, column, container, pick_list, row, rule, scrollable, space, text, text_editor, text_input,
     tooltip,
 };
 use iced::{Alignment, Color, Element, Fill, Font, Length};
 use crate::query::QueryOutcome;
 
 use crate::gui::app::{App, Message, plural};
+use crate::gui::chat::ChatMsg;
 use crate::gui::sidebar::{ERROR, MUTED, SUCCESS, bold};
 
 /// Results longer than this many lines per statement are cut, so a huge
@@ -46,6 +47,10 @@ impl App {
         let toggle = button(text(if self.query_open { "▾ Query" } else { "▸ Query" }).size(13))
             .style(button::text)
             .on_press(Message::ToggleQuery);
+        let ask = button(text(if self.chat.open { "Hide chat" } else { "Ask Claude" }).size(13))
+            .style(button::text)
+            .on_press(Message::Chat(ChatMsg::Toggle));
+        let toggle = row![toggle, ask].spacing(4).align_y(Alignment::Center);
         if !self.query_open {
             return container(toggle).padding([2, 8]).width(Fill).into();
         }
@@ -106,18 +111,24 @@ impl App {
         // On a narrow window the summary moves to a second line rather than
         // being cut off.
         let status = status.wrap().vertical_spacing(4);
-        column![container(toggle).padding([2, 0]), self.saved_queries_row(), editor, status, self.result_view()]
+        let query = column![container(toggle).padding([2, 0]), self.saved_queries_row(), editor, status, self.result_view()]
             .spacing(6)
             .padding([4, 8])
-            .height(self.panel_height)
-            .into()
+            .height(self.panel_height);
+        if self.chat.open {
+            row![query.width(Fill), rule::vertical(1), self.chat_view()].height(self.panel_height).into()
+        } else {
+            query.into()
+        }
     }
 
     /// The editor's height for the query in it, counting a line that wraps
     /// as the lines it takes.
     fn editor_height(&self) -> f32 {
         // The editor is as wide as the graph, less the panel's padding.
-        let columns = (((self.canvas_size.width - 32.0) / EDITOR_CHAR_WIDTH) as usize).max(20);
+        // The chat, when open, takes its width beside it.
+        let chat = if self.chat.open { crate::gui::chat::CHAT_WIDTH + 1.0 } else { 0.0 };
+        let columns = (((self.canvas_size.width - chat - 32.0) / EDITOR_CHAR_WIDTH) as usize).max(20);
         let lines: usize = self.query_text.text().lines().map(|l| l.chars().count().div_ceil(columns).max(1)).sum();
         editor_height_for(lines.clamp(EDITOR_MIN_LINES, EDITOR_MAX_LINES))
     }

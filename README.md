@@ -3,9 +3,11 @@
 A desktop app for exploring a [SurrealDB](https://surrealdb.com) database as an
 interactive graph. It's written in Rust with [iced](https://iced.rs).
 
-It also has a dedicated view for **Canton ledger event graphs**, and a built-in
-**MCP server** that lets Claude Code (or any MCP client) query the database and
-draw in the app's window.
+It also has a dedicated view for **Canton ledger event graphs**, a **chat**
+where you ask Claude about the data in plain language, and a built-in **MCP
+server** that lets Claude Code (or any MCP client) do the same from outside
+the app. Both use the same tools: query the database and draw in the app's
+window.
 
 **For Canton, the explorer is meant to run in tandem with
 [canton-event-graph-syncer](https://github.com/gyorgybalazsi/canton-event-graph-syncer).**
@@ -55,6 +57,10 @@ Canton ledger ──▶ syncer ──▶ SurrealDB server ──▶ explorer (gr
   database user, as one client among others (for example next to the
   syncer, which keeps writing).
 - **Auto refresh.** The graph redraws when another program changes the database.
+- **Ask Claude.** A chat beside the query editor (*Ask Claude*): ask in plain
+  language, and Claude reads the schema, runs queries and draws its answer in
+  the graph, with the query in the editor so you can change and rerun it. It
+  can read what you selected. See [Ask Claude](#ask-claude).
 - **MCP server for Claude Code.** It lets Claude describe the schema, run
   queries, draw results in the window, and read, set or scroll to the current
   selection. Queries that would change data run only after you click Allow in
@@ -222,8 +228,8 @@ query and doesn't come back.
 
 ### Read-only queries
 
-The queries you type in the query panel, and the ones Claude Code sends, only
-read. The app keeps them from changing data in one of two ways, depending on
+The queries you type in the query panel, and the ones Claude sends (from the
+chat or Claude Code), only read. The app keeps them from changing data in one of two ways, depending on
 whether you set a read-only viewer user.
 
 **Without a viewer user (the default): the app checks.** Queries run as the main
@@ -249,8 +255,29 @@ that nothing was changed. If the viewer can't sign in, those queries don't run
 at all. They never fall back to the main user.
 
 Either way, the main user (`username`) still draws the graph, runs Settings →
-Data (*Load sample data*, *Erase database*), and runs a write Claude Code asks
+Data (*Load sample data*, *Erase database*), and runs a write Claude asks
 for after you click Allow.
+
+## Ask Claude
+
+Click **Ask Claude** next to *Query* to open the chat beside the editor. Each
+question is a short conversation with Claude through the Claude API: Claude
+calls the same tools as Claude Code (below), so it can describe the schema,
+run read-only queries, draw a result in the graph (which also puts the query
+in the editor), and read, select or scroll to records. The query in the editor
+goes along with your message, so "also show their age" changes it. A query
+that would change data waits for you to click Allow in the window. *Stop*
+ends a running answer, and *New chat* starts over.
+
+It needs a Claude API key (calls are billed to that key). Set it in
+`config.toml`; a 1Password reference keeps it off the disk:
+
+```toml
+[chat]
+model = "claude-opus-5-5"   # the default
+effort = "medium"           # low, medium, high, xhigh or max
+api_key = "op://Private/Claude API/credential"   # or empty to use ANTHROPIC_API_KEY
+```
 
 ## Using it from Claude Code
 
@@ -261,7 +288,10 @@ claude mcp add --transport http --scope user surrealdb-explorer http://127.0.0.1
 ```
 
 The tools are `get_schema`, `query`, `show`, `get_selection`, `select_record`,
-`scroll_graph` and `overview`.
+`scroll_graph` and `overview`. They are defined once in
+[`src/tools.rs`](src/tools.rs) and shared with the chat. Claude Code uses your
+Claude subscription rather than an API key, and can look at your other code
+(a Daml model, the syncer) while it explores the graph.
 
 ## Canton schema
 

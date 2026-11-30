@@ -3,6 +3,7 @@
 //! which `src/main.rs` runs.
 
 pub mod canton;
+pub mod chat;
 pub mod config;
 pub mod data;
 pub mod db;
@@ -15,6 +16,7 @@ pub mod query;
 pub mod saved_queries;
 pub mod schema;
 pub mod secret;
+pub mod tools;
 
 /// The error type of fallible operations in this crate.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
