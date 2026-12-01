@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Dependabot no longer proposes bumps to `canton-analytics-reader`, which
+  follows canton-event-graph-syncer's release tags.
+
 ## [0.2.0] - 2026-11-27
 
 This release adds the Dashboard tab, which charts the analytics tables that
