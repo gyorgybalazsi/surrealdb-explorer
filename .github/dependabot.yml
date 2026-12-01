@@ -7,6 +7,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Sibling crates from canton-event-graph-syncer are pinned to a release
+    # tag and bumped by hand as part of a release, never by Dependabot.
+    ignore:
+      - dependency-name: canton-analytics-reader
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
