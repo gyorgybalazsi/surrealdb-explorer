@@ -71,7 +71,7 @@ Canton ledger ──▶ syncer ──▶ SurrealDB server ──▶ explorer (gr
 
 ## Build and run
 
-You need a recent stable Rust toolchain (edition 2024) and a running SurrealDB
+You need Rust via [rustup](https://rustup.rs) (the version is pinned in `rust-toolchain.toml`) and a running SurrealDB
 server. To try the app, [install SurrealDB](https://surrealdb.com/install) and
 start an in-memory server:
 

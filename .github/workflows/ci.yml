@@ -28,10 +28,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # Installs the version and components rust-toolchain.toml names.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+        run: rustup toolchain install
 
       # Only main saves the cache; pull requests restore it. The repository
       # gets 10 GB of cache, and each PR saving its own copy evicted main's.
@@ -70,10 +69,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # Installs the version and components rust-toolchain.toml names.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+        run: rustup toolchain install
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2

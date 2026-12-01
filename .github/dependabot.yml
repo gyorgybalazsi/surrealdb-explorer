@@ -22,3 +22,10 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+
+  # Rust itself: bumps the channel in rust-toolchain.toml when a new stable
+  # ships. CI installs from that file, so the PR's checks run the new version.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly

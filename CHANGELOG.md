@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Rust is pinned to 1.96.0 in `rust-toolchain.toml`, like the other repos,
+  instead of following the latest stable. CI installs from that file, and
+  Dependabot opens a PR when a new stable ships.
 - Dependabot no longer proposes bumps to `canton-analytics-reader`, which
   follows canton-event-graph-syncer's release tags.
 
