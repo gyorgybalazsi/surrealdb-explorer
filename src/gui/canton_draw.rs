@@ -2,7 +2,8 @@
 //! ledger explorer (`explorer-ui/src/main.rs` and `index.html`): each record a
 //! card with a coloured bar, a bold title and a monospace subtitle; tree
 //! relations running down the left of their column; other relations as curves
-//! between the cards' nearer sides; archived contracts faded and struck through.
+//! between the cards' nearer sides, going round any card in between; archived
+//! contracts faded and struck through.
 
 use std::collections::{HashMap, HashSet};
 
@@ -91,7 +92,10 @@ fn sides((ax, _): (f32, f32), (bx, _): (f32, f32)) -> (bool, bool) {
 /// then its bridges (see `canton::bridges`), which are drawn as tree branches.
 ///
 /// A tree relation runs down the left of its column and into its child's left
-/// side; any other curves between the cards' nearer sides. Every relation
+/// side; any other curves between the cards' nearer sides, or, when that
+/// curve would run through an unrelated card and so look as if that card were
+/// part of the relation, goes round it through a gap between rows of cards
+/// (see `Lanes::detour`). Every relation
 /// gets its own port on each side it touches, spread down the side in the
 /// order of the cards at the other end (a tree branch on top), so that two
 /// relations never meet a card at the same point or run along the same line,
@@ -132,25 +136,170 @@ pub fn routes(view: &GraphView) -> Vec<Option<Vec<Point>>> {
             port_y.insert((edge, at_end), corners[node].1 + NODE_H * (k as f32 + 1.0) / (n + 1.0));
         }
     }
-    rels.iter()
-        .enumerate()
-        .map(|(i, &(from, to, kind, drawn))| {
-            if !drawn {
-                return None;
-            }
-            let (a, b) = (corners[from], corners[to]);
+    // Tree branches first: they stay in their column, and the detours below
+    // keep clear of them.
+    let mut out: Vec<Option<Vec<Point>>> = vec![None; rels.len()];
+    let mut trunks: Vec<Seg> = Vec::new();
+    for (i, &(from, to, kind, drawn)) in rels.iter().enumerate() {
+        let (a, b) = (corners[from], corners[to]);
+        if drawn && is_tree(kind, a, b) {
+            let x = a.0 + 10.0;
             let ey = port_y[&(i, true)];
-            if is_tree(kind, a, b) {
-                let x = a.0 + 10.0;
-                return Some(vec![Point::new(x, a.1 + NODE_H), Point::new(x, ey), Point::new(b.0, ey)]);
+            trunks.push(Seg { at: x, from: a.1 + NODE_H, to: ey });
+            out[i] = Some(vec![Point::new(x, a.1 + NODE_H), Point::new(x, ey), Point::new(b.0, ey)]);
+        }
+    }
+    let cards: Vec<(f32, f32)> = (0..g.nodes.len()).filter(|&i| shown(i)).map(|i| corners[i]).collect();
+    let mut lanes = Lanes { cards: &cards, upright: trunks, across: Vec::new() };
+    for (i, &(from, to, kind, drawn)) in rels.iter().enumerate() {
+        let (a, b) = (corners[from], corners[to]);
+        if !drawn || is_tree(kind, a, b) {
+            continue;
+        }
+        let (sy, ey) = (port_y[&(i, false)], port_y[&(i, true)]);
+        let (from_right, to_right) = sides(a, b);
+        let sx = if from_right { a.0 + NODE_W } else { a.0 };
+        let ex = if to_right { b.0 + NODE_W } else { b.0 };
+        let (p0, p3) = (Point::new(sx, sy), Point::new(ex, ey));
+        let bezier = curve(p0, p3, from_right, to_right);
+        let (x0, x1, y0, y1) = bezier.iter().fold((f32::MAX, f32::MIN, f32::MAX, f32::MIN), |(x0, x1, y0, y1), p| {
+            (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y))
+        });
+        let blocked = cards.iter().any(|&c| {
+            let near = c.0 < x1 && c.0 + NODE_W > x0 && c.1 < y1 && c.1 + NODE_H > y0;
+            near && c != a && c != b && bezier.iter().any(|p| inside(c, *p))
+        });
+        out[i] = Some(if blocked { lanes.detour(p0, p3, from_right, to_right).unwrap_or(bezier) } else { bezier });
+    }
+    out
+}
+
+/// A straight line along one axis: at `at` across the other axis, from
+/// `from` to `to` along it.
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    at: f32,
+    from: f32,
+    to: f32,
+}
+
+impl Seg {
+    /// Whether the two run side by side, nearer than `gap`.
+    fn beside(&self, other: &Seg, gap: f32) -> bool {
+        let (a0, a1) = (self.from.min(self.to), self.from.max(self.to));
+        let (b0, b1) = (other.from.min(other.to), other.from.max(other.to));
+        (self.at - other.at).abs() < gap && a0 < b1 && b0 < a1
+    }
+}
+
+/// Whether `p` is on the card at corner `c`.
+fn inside(c: (f32, f32), p: Point) -> bool {
+    p.x > c.0 + 1.0 && p.x < c.0 + NODE_W - 1.0 && p.y > c.1 + 1.0 && p.y < c.1 + NODE_H - 1.0
+}
+
+/// How near (in graph units) a detour may run alongside a card or another line.
+const CLEAR: f32 = 2.5;
+const BESIDE: f32 = 5.0;
+
+/// The space left for detours: the shown cards, and the lines already drawn
+/// upright and across (tree trunks and earlier detours), so that no two run
+/// along the same line.
+struct Lanes<'a> {
+    cards: &'a [(f32, f32)],
+    upright: Vec<Seg>,
+    across: Vec<Seg>,
+}
+
+impl Lanes<'_> {
+    /// Whether an upright line keeps clear of `cards` and the lines taken.
+    fn upright_free(&self, cards: &[(f32, f32)], s: Seg) -> bool {
+        let (y0, y1) = (s.from.min(s.to), s.from.max(s.to));
+        let hits = |&(cx, cy): &(f32, f32)| {
+            s.at > cx - CLEAR && s.at < cx + NODE_W + CLEAR && y0 < cy + NODE_H + CLEAR && y1 > cy - CLEAR
+        };
+        !cards.iter().any(hits) && !self.upright.iter().any(|u| u.beside(&s, BESIDE))
+    }
+
+    /// Whether a line across keeps clear of `cards` and the lines taken.
+    fn across_free(&self, cards: &[(f32, f32)], s: Seg) -> bool {
+        let (x0, x1) = (s.from.min(s.to), s.from.max(s.to));
+        let hits = |&(cx, cy): &(f32, f32)| {
+            s.at > cy - CLEAR && s.at < cy + NODE_H + CLEAR && x0 < cx + NODE_W && x1 > cx
+        };
+        !cards.iter().any(hits) && !self.across.iter().any(|u| u.beside(&s, BESIDE))
+    }
+
+    /// A route from `p0` to `p3` that goes round the cards in between, when a
+    /// curve would run through one and make it look part of the relation: out
+    /// of the side, up or down into the gap between two rows of cards, along
+    /// it, and back into the other card's side. Taken lanes are kept, so
+    /// relations sharing a gap run side by side. `None` when no gap is free.
+    fn detour(&mut self, p0: Point, p3: Point, from_right: bool, to_right: bool) -> Option<Vec<Point>> {
+        const STUBS: [f32; 6] = [14.0, 20.0, 8.0, 26.0, 32.0, 38.0];
+        const DEPTHS: [f32; 3] = [8.0, 4.0, 12.0];
+        let (out_dir, in_dir) = (if from_right { 1.0 } else { -1.0 }, if to_right { 1.0 } else { -1.0 });
+        let (lo, hi) = (p0.x.min(p3.x) - 40.0, p0.x.max(p3.x) + 40.0);
+        // Only the cards above and below the way across can be in it.
+        let near: Vec<(f32, f32)> = self.cards.iter().copied().filter(|&(cx, _)| cx < hi && cx + NODE_W > lo).collect();
+        // The gaps by the least they add, nearest first.
+        let least = |y: f32| (y - p0.y).abs() + (y - p3.y).abs();
+        let mut gaps: Vec<f32> =
+            near.iter().flat_map(|&(_, cy)| DEPTHS.iter().flat_map(move |d| [cy - d, cy + NODE_H + d])).collect();
+        gaps.sort_by(|a, b| least(*a).total_cmp(&least(*b)).then(a.total_cmp(b)));
+        gaps.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        let mut best: Option<(f32, f32, f32, f32)> = None;
+        for y in gaps {
+            if best.is_some_and(|b| least(y) >= b.0) {
+                break;
             }
-            let sy = port_y[&(i, false)];
-            let (from_right, to_right) = sides(a, b);
-            let sx = if from_right { a.0 + NODE_W } else { a.0 };
-            let ex = if to_right { b.0 + NODE_W } else { b.0 };
-            Some(curve(Point::new(sx, sy), Point::new(ex, ey), from_right, to_right))
-        })
-        .collect()
+            let stub = |x: f32, dir: f32, from: f32| {
+                STUBS.iter().enumerate().find_map(|(k, s)| {
+                    let at = x + dir * s;
+                    self.upright_free(&near, Seg { at, from, to: y }).then_some((at, k as f32))
+                })
+            };
+            let (Some((xo, ko)), Some((xi, ki))) = (stub(p0.x, out_dir, p0.y), stub(p3.x, in_dir, p3.y)) else {
+                continue;
+            };
+            if !self.across_free(&near, Seg { at: y, from: xo, to: xi }) {
+                continue;
+            }
+            let cost = least(y) + 4.0 * (ko + ki);
+            if best.is_none_or(|b| cost < b.0) {
+                best = Some((cost, y, xo, xi));
+            }
+        }
+        let (_, y, xo, xi) = best?;
+        self.upright.push(Seg { at: xo, from: p0.y, to: y });
+        self.upright.push(Seg { at: xi, from: y, to: p3.y });
+        self.across.push(Seg { at: y, from: xo, to: xi });
+        let corners = [p0, Point::new(xo, p0.y), Point::new(xo, y), Point::new(xi, y), Point::new(xi, p3.y), p3];
+        Some(rounded(&corners, 6.0))
+    }
+}
+
+/// The polyline through `pts`, its inner corners rounded off with radius `r`
+/// (less where a leg is too short).
+fn rounded(pts: &[Point], r: f32) -> Vec<Point> {
+    let len = |v: Vector| (v.x * v.x + v.y * v.y).sqrt();
+    let mut out = vec![pts[0]];
+    for w in pts.windows(3) {
+        let (a, b, c) = (w[0], w[1], w[2]);
+        let (la, lc) = (len(b - a), len(c - b));
+        let k = r.min(la / 2.0).min(lc / 2.0);
+        if k < 0.5 {
+            out.push(b);
+            continue;
+        }
+        let (u, v) = (b + (a - b) * (k / la), b + (c - b) * (k / lc));
+        for i in 0..=6 {
+            let t = i as f32 / 6.0;
+            let s = 1.0 - t;
+            out.push(Point::new(s * s * u.x + 2.0 * s * t * b.x + t * t * v.x, s * s * u.y + 2.0 * s * t * b.y + t * t * v.y));
+        }
+    }
+    out.push(pts[pts.len() - 1]);
+    out
 }
 
 /// A cubic Bézier from `p0` to `p3`, sampled, leaving and entering each card
@@ -444,5 +593,32 @@ fn legend(frame: &mut Frame, bounds: Rectangle, g: &crate::gui::model::Graph) {
             ..Text::default()
         });
         x += w;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three cards on one row, as transactions 8, 14 and 17's first events:
+    /// a relation from the right one to the left one must not run through
+    /// the middle one, and two such relations take separate lanes.
+    #[test]
+    fn detours_round_a_card_in_between() {
+        let cards = [(0.0, 100.0), (300.0, 100.0), (600.0, 100.0)];
+        let (p0, p3) = (Point::new(600.0, 115.0), Point::new(NODE_W, 115.0));
+        let bezier = curve(p0, p3, false, true);
+        assert!(bezier.iter().any(|p| inside(cards[1], *p)), "the plain curve crosses the middle card");
+        let mut lanes = Lanes { cards: &cards, upright: Vec::new(), across: Vec::new() };
+        let first = lanes.detour(p0, p3, false, true).expect("a gap above or below is free");
+        let second = lanes.detour(Point::new(600.0, 125.0), Point::new(NODE_W, 125.0), false, true).expect("a second lane");
+        for route in [&first, &second] {
+            assert!(!route.iter().any(|p| cards.iter().any(|&c| inside(c, *p))), "{route:?}");
+        }
+        // The y of the leg along the gap: the farthest from the cards' middle.
+        let lane = |r: &[Point]| r.iter().map(|p| p.y).max_by(|a, b| (a - 120.0).abs().total_cmp(&(b - 120.0).abs())).unwrap();
+        assert!((lane(&first) - lane(&second)).abs() >= BESIDE, "{} vs {}", lane(&first), lane(&second));
+        assert_eq!(first.first(), Some(&p0));
+        assert_eq!(first.last(), Some(&p3));
     }
 }
